@@ -68,6 +68,7 @@ Key options:
 --mvn CMD             Maven command (default: mvn)
 --all                 Process all test cases from the input file (default: first only)
 --resume IDX          Resume from record index (0-based). Only applies with --all
+--no-history          Only pass last iteration output to the model (see below)
 --log-file PATH       Write a readable log plus a sidecar .jsonl file (and prompts.log)
 --output-json PATH    Save the final state to JSON
 ```
@@ -75,6 +76,12 @@ Key options:
 Notes:
 - If input records have `covered: true`, they are skipped.
 - When multiple records would produce the same test class name, the runner automatically deduplicates by appending a number.
+
+### Iteration history mode
+
+By default the pipeline passes the **full iteration history** (all previous generated code attempts and their results) to the model on each retry. This gives the LLM complete context of what has already been tried and why each attempt failed, enabling it to avoid repeating the same mistakes.
+
+This mode increases the prompt size with each iteration, so it is best suited for capable models with large context windows. When using smaller or local models with limited context, pass `--no-history` to revert to the original behaviour where only the **last** iteration's output is provided (All the experiments documented in this repository are run under this configuration). This keeps prompt sizes small at the cost of the model possibly retrying earlier attempts.
 
 ## Input format (JSON)
 

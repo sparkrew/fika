@@ -384,6 +384,7 @@ class AppConfig:
     mvn_cmd: str = "mvn"
     max_iterations: int = 5
     run_only_generated_test: bool = True
+    full_iteration_history: bool = True
 
 
 @dataclass(frozen=True)
@@ -411,6 +412,7 @@ class AgentState(TypedDict, total=False):
     mvn_cmd: str
     max_iterations: int
     run_only_generated_test: bool
+    full_iteration_history: bool
 
     # generation input
     entryPoint: str
@@ -445,8 +447,10 @@ class AgentState(TypedDict, total=False):
     coverage_error: Optional[str]
     path_coverage_details: List[Dict[str, Any]]  # Details for each method in path
 
-    iteration_log: List[Dict[str, Any]]  
-    last_prompt: str 
+    iteration_history: List[Dict[str, str]]
+
+    iteration_log: List[Dict[str, Any]]
+    last_prompt: str
 
 def build_graph(llm: Runnable, cfg: AppConfig) -> Any:
     """
@@ -455,9 +459,9 @@ def build_graph(llm: Runnable, cfg: AppConfig) -> Any:
 
     prompt = PromptTemplate(
         input_variables=[
-            "entryPoint", "thirdPartyMethod", "path", "methodSources", 
+            "entryPoint", "thirdPartyMethod", "path", "methodSources",
             "constructors", "setters", "fieldDeclarations", "imports",
-            "test_package", "test_class_name", "last_run_output",
+            "test_package", "test_class_name", "iteration_feedback",
             "testTemplate", "conditionCount"
 
         ],
@@ -465,14 +469,53 @@ def build_graph(llm: Runnable, cfg: AppConfig) -> Any:
             SYSTEM_PROMPT
             + "\n\n"
             + USER_PROMPT_TEMPLATE
-            + "\n\nPrevious Maven test output (if any; fix compilation/runtime issues while keeping ALL constraints):\n"
-            + "{last_run_output}\n"
+            + "\n\n{iteration_feedback}\n"
         ),
     )
 
     def decode_code(code_str):
             """Convert escaped newlines and tabs to actual characters"""
             return code_str.replace('\\n', '\n').replace('\\t', '\t')
+
+    def _build_iteration_feedback(state: AgentState) -> str:
+        """Build the feedback section of the prompt.
+
+        When full_iteration_history is enabled, includes every previous
+        attempt (generated code + result) so the model can learn from
+        all prior mistakes.  When disabled, only the last iteration's
+        output is included (original behaviour).
+        """
+        history = state.get("iteration_history", [])
+        last_output = state.get("last_run_output", "") or ""
+        use_full = state.get("full_iteration_history", cfg.full_iteration_history)
+
+        if not last_output and not history:
+            return ""
+
+        if not use_full:
+            return (
+                "Previous Maven test output (if any; fix compilation/runtime issues while keeping ALL constraints):\n"
+                + last_output
+            )
+
+        if not history:
+            return ""
+
+        parts = [
+            "Below is the full history of your previous attempts and their results.",
+            "Learn from ALL previous attempts to avoid repeating the same mistakes.\n"
+        ]
+        for entry in history:
+            parts.append(f"--- Attempt {entry['iteration']} ---")
+            parts.append("Your generated code:")
+            parts.append(f"```java\n{entry['code']}\n```")
+            parts.append(f"Result:\n{entry['feedback']}")
+            parts.append("")
+
+        parts.append(
+            "\nFix all issues while keeping ALL constraints. Do NOT repeat previous mistakes."
+        )
+        return "\n".join(parts)
 
     def node_generate(state: AgentState) -> AgentState:
         it = int(state.get("iteration", 0)) + 1
@@ -482,13 +525,15 @@ def build_graph(llm: Runnable, cfg: AppConfig) -> Any:
         constructors = [decode_code(c) for c in state.get("constructors", [])]
         setters = [decode_code(s) for s in state.get("setters", [])]
         field_declarations = [decode_code(f) for f in state.get("fieldDeclarations", [])]
-        
+
         # Build formatted blocks only if non-empty
         method_sources_str = "```java\n" + "\n\n".join(method_sources) + "\n```" if method_sources else ""
         constructors_str = "```java\n" + "\n\n".join(constructors) + "\n```" if constructors else ""
         setters_str = "```java\n" + "\n\n".join(setters) + "\n```" if setters else ""
         field_declarations_str = "```java\n" + "\n".join(field_declarations) + "\n```" if field_declarations else ""
-        
+
+        iteration_feedback = _build_iteration_feedback(state)
+
         rendered = prompt.format(
             entryPoint=state["entryPoint"],
             thirdPartyMethod=state["thirdPartyMethod"],
@@ -501,7 +546,7 @@ def build_graph(llm: Runnable, cfg: AppConfig) -> Any:
             testTemplate=decode_code(state.get("testTemplate", "")),
             test_package=state["test_package"],
             test_class_name=state["test_class_name"],
-            last_run_output=state.get("last_run_output", "") or "",
+            iteration_feedback=iteration_feedback,
         )
         state["last_prompt"] = rendered
 
@@ -801,6 +846,13 @@ def build_graph(llm: Runnable, cfg: AppConfig) -> Any:
                 f"[Decide] approved=False (tests failed, will retry if iteration<{max_it})"
             )
         
+        # Record this iteration into history for future prompts
+        state.setdefault("iteration_history", []).append({
+            "iteration": it,
+            "code": state.get("java_source", ""),
+            "feedback": state.get("last_run_output", ""),
+        })
+
         # Update iteration log with decision details
         state["iteration_log"][-1]["approved"] = state["approved"]
         if constraint_violated:
@@ -899,6 +951,7 @@ def initial_state(inp: GenerationInput, cfg: AppConfig) -> AgentState:
         mvn_cmd=cfg.mvn_cmd,
         max_iterations=cfg.max_iterations,
         run_only_generated_test=cfg.run_only_generated_test,
+        full_iteration_history=cfg.full_iteration_history,
         entryPoint=inp.entryPoint,
         thirdPartyMethod=inp.thirdPartyMethod,
         directCaller=inp.directCaller,
@@ -924,6 +977,7 @@ def initial_state(inp: GenerationInput, cfg: AppConfig) -> AgentState:
         coverage_total_lines=0,
         coverage_error=None,
         path_coverage_details=[],
+        iteration_history=[],
         iteration_log=[],
         last_prompt="",
 

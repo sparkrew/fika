@@ -53,6 +53,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-file", type=str, help="Optional: append detailed per-test JSON logs to this file")
     p.add_argument("--all", action="store_true", help="Process all test cases in input file (default: first only)")
     p.add_argument("--resume", type=int, help="Resume from a specific record index (0-based)")
+    p.add_argument("--no-history", action="store_true",
+                   help="Only pass the last iteration output to the model (default: pass full iteration history)")
     return p.parse_args()
 
 
@@ -371,6 +373,7 @@ def main() -> int:
             mvn_cmd=args.mvn,
             max_iterations=args.iters,
             run_only_generated_test=(not args.run_all),
+            full_iteration_history=(not args.no_history),
         )
 
         # Build LLM based on selected API
